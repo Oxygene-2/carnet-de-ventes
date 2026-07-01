@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Carnet de Ventes</title>
+<link rel="manifest" href="data:application/manifest+json,{%22name%22:%22Carnet%20de%20Ventes%22,%22short_name%22:%22Ventes%22,%22display%22:%22standalone%22,%22start_url%22:%22.%22,%22background_color%22:%22%23EFEAE1%22,%22theme_color%22:%221F2A44%22}" />
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font-family: Georgia, 'Times New Roman', serif; background:#EFEAE1; }
+  input:focus { outline: none; }
+  button { font-family: inherit; cursor: pointer; }
+  .mono { font-family: ui-monospace, 'Courier New', monospace; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script>
+// --- Local storage polyfill matching the window.storage API used by the app ---
+window.storage = {
+  get: async (key) => {
+    const v = localStorage.getItem(key);
+    if (v === null) throw new Error("not found");
+    return { key, value: v, shared: false };
+  },
+  set: async (key, value) => {
+    localStorage.setItem(key, value);
+    return { key, value, shared: false };
+  },
+  delete: async (key) => {
+    localStorage.removeItem(key);
+    return { key, deleted: true, shared: false };
+  },
+  list: async (prefix) => {
+    const keys = Object.keys(localStorage).filter((k) => !prefix || k.startsWith(prefix));
+    return { keys, prefix, shared: false };
+  },
+};
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback } = React;
+
+const INK = "#1F2A44";
+const PINK = "#F6C9CE";
+const CREAM = "#FFFCF7";
+const GREEN = "#2E6B4F";
+const AMBER = "#C1471D";
+const LINE = "#D8CFC4";
+
+const todayKey = () => new Date().toISOString().slice(0, 10);
+const fmt = (n) => (isNaN(n) ? "0" : Math.round(n).toLocaleString("fr-FR")) + " FCFA";
+const dayLabel = (key) => {
+  const d = new Date(key + "T00:00:00");
+  return d.toLocaleDateString("fr-FR", { weekday: "short", day: "2-digit", month: "2-digit" });
+};
+
+function VBar({ label, value, max, color }) {
+  const pct = max > 0 ? Math.max(2, (value / max) * 100) : 2;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", flex: 1, minWidth: 0 }}>
+      <div style={{ fontSize: 9, color: INK, opacity: 0.6, marginBottom: 4 }}>{fmt(value).replace(" FCFA", "")}</div>
+      <div style={{ width: "60%", height: 90, display: "flex", alignItems: "flex-end", background: "rgba(31,42,68,0.06)", borderRadius: 3 }}>
+        <div style={{ width: "100%", height: pct + "%", background: color, borderRadius: 3, transition: "height .3s" }} />
+      </div>
+      <div style={{ fontSize: 9, color: INK, opacity: 0.6, marginTop: 4, textAlign: "center", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", width: "100%" }}>{label}</div>
+    </div>
+  );
+}
+
+function HBar({ label, value, max, color }) {
+  const pct = max > 0 ? Math.max(3, (value / max) * 100) : 3;
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: INK, marginBottom: 2 }}>
+        <span style={{ opacity: 0.8 }}>{label}</span>
+        <span className="mono" style={{ opacity: 0.6 }}>{fmt(value)}</span>
+      </div>
+      <div style={{ background: "rgba(31,42,68,0.06)", height: 8, borderRadius: 4 }}>
+        <div style={{ width: pct + "%", height: 8, borderRadius: 4, background: color }} />
+      </div>
+    </div>
+  );
+}
+
+function CarnetDeVentes() {
+  const [ready, setReady] = useState(false);
+  const [shopName, setShopName] = useState("Ma Boutique");
+  const [editingShop, setEditingShop] = useState(false);
+  const [objectif, setObjectif] = useState(50000);
+  const [editingObj, setEditingObj] = useState(false);
+  const [sales, setSales] = useState([]);
+  const [tab, setTab] = useState("vente");
+  const [periode, setPeriode] = useState("jour");
+  const [periodData, setPeriodData] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+
+  const [produit, setProduit] = useState("");
+  const [qte, setQte] = useState("1");
+  const [prix, setPrix] = useState("");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        try { const r = await window.storage.get("shopname"); if (r) setShopName(r.value); } catch (e) {}
+        try { const r = await window.storage.get("objectif:daily"); if (r) setObjectif(Number(r.value)); } catch (e) {}
+        try { const r = await window.storage.get(`sales:${todayKey()}`); if (r) setSales(JSON.parse(r.value)); } catch (e) {}
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  const persistSales = async (arr) => {
+    setSales(arr);
+    try { await window.storage.set(`sales:${todayKey()}`, JSON.stringify(arr)); } catch (e) { console.error(e); }
+  };
+
+  const saveShopName = async (v) => {
+    setShopName(v); setEditingShop(false);
+    try { await window.storage.set("shopname", v); } catch (e) {}
+  };
+
+  const saveObjectif = async (v) => {
+    const n = Number(v) || 0;
+    setObjectif(n); setEditingObj(false);
+    try { await window.storage.set("objectif:daily", String(n)); } catch (e) {}
+  };
+
+  const addSale = () => {
+    const q = parseFloat(qte);
+    const p = parseFloat(prix);
+    if (!produit.trim() || !q || !p) return;
+    const entry = {
+      id: Date.now(), produit: produit.trim(), qte: q, prix: p, total: q * p,
+      heure: new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }),
+    };
+    persistSales([...sales, entry]);
+    setProduit(""); setQte("1"); setPrix("");
+  };
+
+  const deleteSale = (id) => persistSales(sales.filter((s) => s.id !== id));
+
+  const totalJour = useMemo(() => sales.reduce((s, e) => s + e.total, 0), [sales]);
+  const pct = objectif > 0 ? (totalJour / objectif) * 100 : 0;
+  const barColor = pct >= 100 ? GREEN : pct < 50 ? AMBER : INK;
+
+  const parseDateKey = (k) => new Date(k + "T00:00:00");
+
+  const loadReport = useCallback(async (period) => {
+    setLoadingReport(true);
+    try {
+      const listRes = await window.storage.list("sales:");
+      const keys = listRes ? listRes.keys : [];
+      const now = new Date();
+      let fromDate;
+      if (period === "jour") { fromDate = new Date(now); fromDate.setHours(0,0,0,0); }
+      else if (period === "semaine") { fromDate = new Date(now); fromDate.setDate(now.getDate()-6); fromDate.setHours(0,0,0,0); }
+      else { fromDate = new Date(now.getFullYear(), now.getMonth(), 1); }
+
+      const relevantKeys = keys.filter((k) => {
+        const d = parseDateKey(k.replace("sales:", ""));
+        return d >= fromDate && d <= now;
+      });
+
+      const byDay = {}; let total = 0, count = 0; const byProduit = {};
+      for (const k of relevantKeys) {
+        try {
+          const r = await window.storage.get(k);
+          const arr = JSON.parse(r.value);
+          const dateStr = k.replace("sales:", "");
+          let dayTotal = 0;
+          arr.forEach((e) => {
+            dayTotal += e.total; total += e.total; count += 1;
+            byProduit[e.produit] = (byProduit[e.produit] || 0) + e.total;
+          });
+          byDay[dateStr] = dayTotal;
+        } catch (e) {}
+      }
+      const nbJours = period === "jour" ? 1 : Object.keys(byDay).length || 1;
+      const objectifPeriode = period === "jour" ? objectif : objectif * (period === "semaine" ? 7 : nbJours);
+      setPeriodData({
+        total, count, objectifPeriode,
+        pct: objectifPeriode > 0 ? (total / objectifPeriode) * 100 : 0,
+        byDay: Object.entries(byDay).sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => ({ label: dayLabel(k), value: v })),
+        byProduit: Object.entries(byProduit).sort((a,b) => b[1]-a[1]).slice(0,6).map(([k,v]) => ({ label: k, value: v })),
+      });
+    } catch (e) {
+      setPeriodData({ total: 0, count: 0, objectifPeriode: objectif, pct: 0, byDay: [], byProduit: [] });
+    } finally {
+      setLoadingReport(false);
+    }
+  }, [objectif]);
+
+  useEffect(() => { if (tab === "rapports") loadReport(periode); }, [tab, periode, loadReport]);
+
+  if (!ready) {
+    return <div style={{ background: CREAM, minHeight: "100vh", display:"flex", alignItems:"center", justifyContent:"center", color: INK, fontSize: 14 }}>Chargement…</div>;
+  }
+
+  const maxDay = periodData ? Math.max(1, ...periodData.byDay.map(d => d.value)) : 1;
+  const maxProduit = periodData ? Math.max(1, ...periodData.byProduit.map(d => d.value)) : 1;
+
+  return (
+    <div style={{ background: "#EFEAE1", minHeight: "100vh" }}>
+      <div style={{ maxWidth: 448, margin: "0 auto", paddingBottom: 96, background: CREAM, minHeight: "100vh", boxShadow: "0 0 24px rgba(0,0,0,0.08)" }}>
+
+        <div style={{ background: INK, paddingTop: 10, paddingBottom: 18, position: "relative" }}>
+          <div style={{ position: "absolute", bottom: -6, left: 0, right: 0, height: 12,
+            backgroundImage: `radial-gradient(circle, ${CREAM} 5px, transparent 5.5px)`,
+            backgroundSize: "18px 18px", backgroundPosition: "9px 0" }} />
+          <div style={{ padding: "0 20px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: PINK }}>
+              <span>🏪</span>
+              {editingShop ? (
+                <input autoFocus defaultValue={shopName}
+                  onBlur={(e) => saveShopName(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && saveShopName(e.target.value)}
+                  style={{ background: "transparent", borderBottom: `1px solid ${PINK}`, color: PINK, fontSize: 14, fontWeight: "bold", width: 160, border: "none", borderBottomWidth: 1, borderBottomStyle: "solid" }} />
+              ) : (
+                <button onClick={() => setEditingShop(true)} style={{ background: "none", border: "none", color: PINK, fontSize: 14, fontWeight: "bold", letterSpacing: 1, textTransform: "uppercase" }}>{shopName}</button>
+              )}
+            </div>
+            <span style={{ color: "#9AA5BD", fontSize: 12 }}>{new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "short" })}</span>
+          </div>
+        </div>
+
+        <div style={{ padding: "32px 20px 8px" }}>
+          <div style={{ background: PINK, borderRadius: 4, padding: 16 }}>
+            <div style={{ color: INK, opacity: 0.6, fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 4 }}>Total du jour</div>
+            <div className="mono" style={{ color: INK, fontSize: 30, fontWeight: "bold" }}>{fmt(totalJour)}</div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 12, fontSize: 12, color: INK }}>
+              {editingObj ? (
+                <input autoFocus type="number" defaultValue={objectif}
+                  onBlur={(e) => saveObjectif(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && saveObjectif(e.target.value)}
+                  style={{ background: CREAM, borderRadius: 4, padding: "2px 6px", width: 110, border: "none" }} />
+              ) : (
+                <button onClick={() => setEditingObj(true)} style={{ background: "none", border: "none", color: INK, textDecoration: "underline dotted", fontSize: 12, padding: 0 }}>Objectif : {fmt(objectif)}</button>
+              )}
+              <span style={{ fontWeight: "bold", color: barColor }}>{pct.toFixed(0)}%</span>
+            </div>
+            <div style={{ background: "rgba(31,42,68,0.15)", height: 8, borderRadius: 4, marginTop: 6 }}>
+              <div style={{ background: barColor, width: Math.min(pct,100) + "%", height: 8, borderRadius: 4, transition: "width .3s" }} />
+            </div>
+            {pct < 100 ? (
+              <div style={{ fontSize: 11, marginTop: 8, color: AMBER }}>Manque {fmt(objectif - totalJour)} pour atteindre l'objectif</div>
+            ) : (
+              <div style={{ fontSize: 11, marginTop: 8, color: GREEN }}>Objectif atteint — surplus de {fmt(totalJour - objectif)}</div>
+            )}
+          </div>
+        </div>
+
+        {tab === "vente" && (
+          <div style={{ padding: "0 20px" }}>
+            <div style={{ borderTop: `1px dashed ${LINE}`, borderBottom: `1px dashed ${LINE}`, padding: "16px 0", marginTop: 16 }}>
+              <div style={{ color: INK, opacity: 0.6, fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>Nouvelle vente</div>
+              <input placeholder="Produit (ex : iPhone 13)" value={produit} onChange={(e) => setProduit(e.target.value)}
+                style={{ width: "100%", border: `1px solid ${LINE}`, color: INK, padding: "8px 12px", borderRadius: 4, fontSize: 14, marginBottom: 8 }} />
+              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                <input placeholder="Qté" type="number" inputMode="decimal" value={qte} onChange={(e) => setQte(e.target.value)}
+                  style={{ width: "33%", border: `1px solid ${LINE}`, color: INK, padding: "8px 12px", borderRadius: 4, fontSize: 14 }} />
+                <input placeholder="Prix unitaire" type="number" inputMode="decimal" value={prix} onChange={(e) => setPrix(e.target.value)}
+                  style={{ width: "67%", border: `1px solid ${LINE}`, color: INK, padding: "8px 12px", borderRadius: 4, fontSize: 14 }} />
+              </div>
+              {qte && prix && (
+                <div style={{ fontSize: 12, color: INK, opacity: 0.7, marginBottom: 8 }}>= {fmt((parseFloat(qte)||0) * (parseFloat(prix)||0))}</div>
+              )}
+              <button onClick={addSale} style={{ width: "100%", background: INK, color: CREAM, padding: "10px 0", borderRadius: 4, border: "none", fontSize: 13, fontWeight: "bold", textTransform: "uppercase", letterSpacing: 1 }}>
+                ＋ Enregistrer la vente
+              </button>
+            </div>
+
+            <div style={{ padding: "16px 0" }}>
+              <div style={{ color: INK, opacity: 0.6, fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>Ventes du jour ({sales.length})</div>
+              {sales.length === 0 ? (
+                <div style={{ color: INK, opacity: 0.4, fontSize: 14, padding: "24px 0", textAlign: "center" }}>Aucune vente enregistrée pour l'instant.</div>
+              ) : (
+                [...sales].reverse().map((s) => (
+                  <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 14, color: INK, marginBottom: 8 }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{s.produit} <span style={{ opacity: 0.5, fontWeight: "normal" }}>×{s.qte}</span></div>
+                      <div style={{ opacity: 0.45, fontSize: 11 }}>{s.heure}</div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <span className="mono">{fmt(s.total)}</span>
+                      <button onClick={() => deleteSale(s.id)} style={{ background: "none", border: "none", color: AMBER, fontSize: 14 }}>🗑</button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === "rapports" && (
+          <div style={{ padding: "16px 20px 0", position: "relative" }}>
+            <div style={{ color: AMBER, border: `2px solid ${AMBER}`, transform: "rotate(-8deg)", position: "absolute", right: 16, top: 8, fontSize: 10, fontWeight: "bold", textTransform: "uppercase", padding: "2px 8px", borderRadius: 4, opacity: 0.3, pointerEvents: "none" }}>Copie</div>
+            <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+              {["jour","semaine","mois"].map((p) => (
+                <button key={p} onClick={() => setPeriode(p)}
+                  style={{ background: periode === p ? INK : "transparent", color: periode === p ? CREAM : INK, border: `1px solid ${INK}`, padding: "6px 12px", borderRadius: 999, fontSize: 11, fontWeight: "bold", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                  {p}
+                </button>
+              ))}
+              <button onClick={() => loadReport(periode)} style={{ marginLeft: "auto", background: "none", border: "none", color: INK, opacity: 0.5, fontSize: 16 }}>⟳</button>
+            </div>
+
+            {loadingReport || !periodData ? (
+              <div style={{ color: INK, opacity: 0.4, fontSize: 14, textAlign: "center", padding: "40px 0" }}>Calcul du rapport…</div>
+            ) : (
+              <React.Fragment>
+                <div style={{ border: `1px dashed ${LINE}`, borderRadius: 4, padding: 16, marginBottom: 16 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 14, color: INK }}>
+                    <div><div style={{ opacity: 0.5, fontSize: 11, textTransform: "uppercase" }}>Total vendu</div><div className="mono" style={{ fontWeight: "bold" }}>{fmt(periodData.total)}</div></div>
+                    <div><div style={{ opacity: 0.5, fontSize: 11, textTransform: "uppercase" }}>Nb ventes</div><div style={{ fontWeight: "bold" }}>{periodData.count}</div></div>
+                    <div><div style={{ opacity: 0.5, fontSize: 11, textTransform: "uppercase" }}>Objectif période</div><div style={{ fontWeight: "bold" }}>{fmt(periodData.objectifPeriode)}</div></div>
+                    <div><div style={{ opacity: 0.5, fontSize: 11, textTransform: "uppercase" }}>% atteint</div><div style={{ fontWeight: "bold", color: periodData.pct >= 100 ? GREEN : AMBER }}>{periodData.pct.toFixed(0)}%</div></div>
+                  </div>
+                  {periodData.pct < 100 ? (
+                    <div style={{ fontSize: 11, marginTop: 12, color: AMBER }}>Écart : manque {fmt(periodData.objectifPeriode - periodData.total)}</div>
+                  ) : (
+                    <div style={{ fontSize: 11, marginTop: 12, color: GREEN }}>Objectif dépassé de {fmt(periodData.total - periodData.objectifPeriode)}</div>
+                  )}
+                </div>
+
+                {periodData.byDay.length > 1 && (
+                  <div style={{ marginBottom: 20 }}>
+                    <div style={{ color: INK, opacity: 0.6, fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>📈 Ventes par jour</div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {periodData.byDay.map((d,i) => <VBar key={i} label={d.label} value={d.value} max={maxDay} color={INK} />)}
+                    </div>
+                  </div>
+                )}
+
+                {periodData.byProduit.length > 0 && (
+                  <div style={{ marginBottom: 16 }}>
+                    <div style={{ color: INK, opacity: 0.6, fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>📄 Top produits</div>
+                    {periodData.byProduit.map((d,i) => <HBar key={i} label={d.label} value={d.value} max={maxProduit} color={PINK === d.color ? PINK : PINK} />)}
+                  </div>
+                )}
+              </React.Fragment>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, maxWidth: 448, margin: "0 auto", background: INK }}>
+        <div style={{ display: "flex" }}>
+          {[{key:"vente",label:"Vente"},{key:"rapports",label:"Rapports"}].map((t) => (
+            <button key={t.key} onClick={() => setTab(t.key)}
+              style={{ flex: 1, padding: "12px 0", fontSize: 12, fontWeight: "bold", textTransform: "uppercase", letterSpacing: 0.5,
+                background: "none", border: "none", color: tab === t.key ? PINK : "#7C88A5",
+                borderTop: tab === t.key ? `2px solid ${PINK}` : "2px solid transparent" }}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<CarnetDeVentes />);
+</script>
+</body>
+</html>
